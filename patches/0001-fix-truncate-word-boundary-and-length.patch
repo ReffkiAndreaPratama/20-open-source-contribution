@@ -1,0 +1,115 @@
+From d2a88bca7622845df0704a77bc51ddd8131577be Mon Sep 17 00:00:00 2001
+From: tama <tama@localhost>
+Date: Tue, 8 Dec 2026 14:52:13 +0800
+Subject: [PATCH] fix(truncate): respect max_len incl. ellipsis and cut on word
+ boundaries
+
+truncate() appended the ellipsis outside the length budget (results were max_len+1 chars) and sliced mid-word. Count the ellipsis in the budget, back off to the last space when one exists, hard-cut only single long words, and raise ValueError when max_len cannot fit the ellipsis. Adds an optional ellipsis parameter.
+---
+ CHANGELOG.md                      |  4 +++
+ stringkit/__init__.py             | 19 ++++++++++--
+ tests/test_truncate_regression.py | 48 +++++++++++++++++++++++++++++++
+ 3 files changed, 68 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test_truncate_regression.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5bcbc42..515b4d4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,6 +1,10 @@
+ # Changelog
+ 
+ ## [Unreleased]
++### Fixed
++- `truncate()` now respects `max_len` including the ellipsis and cuts on
++  word boundaries; raises `ValueError` when `max_len` is smaller than the
++  ellipsis. The ellipsis is now configurable via the `ellipsis` parameter.
+ 
+ ## [0.3.0] - 2026-01-15
+ ### Added
+diff --git a/stringkit/__init__.py b/stringkit/__init__.py
+index 7b7fa0a..8f55ddf 100644
+--- a/stringkit/__init__.py
++++ b/stringkit/__init__.py
+@@ -15,8 +15,21 @@ def word_count(text: str) -> int:
+     return len(text.split())
+ 
+ 
+-def truncate(text: str, max_len: int) -> str:
+-    """Shorten text to at most `max_len` characters, adding an ellipsis."""
++def truncate(text: str, max_len: int, ellipsis: str = "…") -> str:
++    """Shorten text to at most `max_len` characters, adding an ellipsis.
++
++    The result never exceeds `max_len` (the ellipsis counts toward the
++    budget) and, when the cut text contains a space, the cut falls on a
++    word boundary. A single word longer than the budget is hard-cut.
++
++    Raises ValueError if `max_len` is smaller than the ellipsis itself.
++    """
++    if max_len < len(ellipsis):
++        raise ValueError(f"max_len ({max_len}) is smaller than the ellipsis ({len(ellipsis)} chars)")
+     if len(text) <= max_len:
+         return text
+-    return text[:max_len] + "…"
++    budget = max_len - len(ellipsis)
++    cut = text[:budget]
++    if " " in cut:
++        cut = cut.rsplit(" ", 1)[0]
++    return cut.rstrip() + ellipsis
+diff --git a/tests/test_truncate_regression.py b/tests/test_truncate_regression.py
+new file mode 100644
+index 0000000..60cfa2f
+--- /dev/null
++++ b/tests/test_truncate_regression.py
+@@ -0,0 +1,48 @@
++"""Regression tests for the truncate() length/boundary fix.
++
++truncate() promised "at most max_len characters" and broke the promise
++twice: the ellipsis was appended *outside* the budget (result was
++max_len + 1) and the cut landed mid-word. These tests pin the contract.
++"""
++
++import sys
++import unittest
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
++
++from stringkit import truncate  # noqa: E402
++
++
++class TruncateContractTests(unittest.TestCase):
++    def test_result_never_exceeds_max_len(self):
++        for max_len in range(2, 20):
++            result = truncate("hello world this is a long sentence", max_len)
++            self.assertLessEqual(len(result), max_len, f"max_len={max_len} -> {result!r}")
++
++    def test_result_never_exceeds_with_custom_ellipsis(self):
++        result = truncate("hello world this is long", 10, ellipsis="...")
++        self.assertLessEqual(len(result), 10)
++        self.assertTrue(result.endswith("..."))
++
++    def test_cut_falls_on_word_boundary(self):
++        self.assertEqual(truncate("hello world foo bar", 12), "hello…")
++        self.assertEqual(truncate("aaaa bbbb cccc", 9), "aaaa…")
++
++    def test_single_long_word_is_hard_cut_within_budget(self):
++        result = truncate("supercalifragilistic", 8)
++        self.assertEqual(result, "superca…")
++        self.assertEqual(len(result), 8)
++
++    def test_exact_fit_is_unchanged(self):
++        self.assertEqual(truncate("12345678", 8), "12345678")
++
++    def test_max_len_smaller_than_ellipsis_raises(self):
++        with self.assertRaises(ValueError):
++            truncate("hello", 0)
++        with self.assertRaises(ValueError):
++            truncate("hello", 2, ellipsis="...")
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.56.1.windows.2
+
